@@ -175,6 +175,34 @@ Scripts Read grant: it served only the staging scope classifier that #238 remove
 Because it can time-travel the live catalogue, this token is the most
 powerful Worker secret and is the one to rotate first after any exposure.
 
+## Cookies on the dev and staging hosts
+
+A browser signed in to Keepr sends its Session cookie to every host under
+`keepr.digital`, `card-dev` and `card-staging` included
+([decision](../architecture.md#software-release-direction)). Two Transform Rules of
+the zone remove `Cookie` from each request to them before a Worker runs, and
+`Set-Cookie` from each answer. `scripts/pre-production-cookies.mjs` owns both rules:
+
+```sh
+KEEPR_ZONE_RULES_TOKEN=… node scripts/pre-production-cookies.mjs          # check; exit 1 unless both are in place
+KEEPR_ZONE_RULES_TOKEN=… node scripts/pre-production-cookies.mjs --apply  # write what differs, then check
+```
+
+The token is not stored and no deployment holds it. Issue it for the task with Zone >
+Zone > Read and Zone > Transform Rules > Edit on `keepr.digital` alone and a one-day
+TTL, then revoke it. Transform Rules Edit reaches every host of the zone, production
+included; the script finds its two rules by `ref` and changes no other.
+
+Check after either environment is installed, after a change to its hostname, and
+after anyone edits the zone's Transform Rules. The check proves what the zone
+holds. To see the effect after applying, tail the environment's API Worker, send it
+a made-up cookie and confirm the logged request has no `cookie` header:
+
+```sh
+pnpm exec wrangler tail card-keepr-api-staging --format json
+curl -s -o /dev/null -H 'Cookie: probe=1' https://card-staging.keepr.digital/api/livez
+```
+
 ## Worker secrets
 
 `scripts/production-release-provider.mjs:13-20` fixes the exact secret inventory

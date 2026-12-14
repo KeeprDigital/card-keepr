@@ -112,6 +112,8 @@ DNS. Verify active HTTPS certificate coverage before the first installation.
 The dev and staging hosts (`card-dev.keepr.digital` and
 `card-staging.keepr.digital`) fit the zone's existing `*.keepr.digital` Universal
 SSL certificate; deeper subdomains would require additional certificate coverage.
+Before either host serves, put its
+[cookie rules](credentials.md#cookies-on-the-dev-and-staging-hosts) in place.
 Cloudflare may report the service binding's default environment as `production`.
 That is the default slot of the explicitly named `card-keepr-ingestion-dev` Worker;
 it does not select the production Worker. The verifier treats an omitted default

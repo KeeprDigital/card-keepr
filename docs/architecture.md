@@ -690,6 +690,15 @@ resource namespaces, credentials and routes; application checks enforce target
 selection within that shared authority. [Account decision](https://github.com/KeeprDigital/card-keepr/issues/236).
 The owner selected `card-dev.keepr.digital` and `card-staging.keepr.digital` so
 both environments fit the existing `*.keepr.digital` certificate coverage.
+Keepr's Session cookie is set for all of `keepr.digital`, so a signed-in browser
+sends a production Session to both hosts, where unreleased code runs. The hosts
+stay, and the zone removes every `Cookie` sent to them and every `Set-Cookie` they
+answer ([#447](https://github.com/KeeprDigital/card-keepr/issues/447)). Two Transform
+Rules do it, outside the Workers, because the code in a Worker is what they guard
+against; neither host can use a cookie. `scripts/pre-production-cookies.mjs` defines
+them and the [runbook](runbooks/credentials.md#cookies-on-the-dev-and-staging-hosts)
+applies and checks them. A host outside `keepr.digital` would need a zone and a
+certificate of its own.
 Production retains `card.keepr.digital`.
 The [dev procedure](runbooks/isolated-dev.md) requires a guarded first installation
 and real automatic-deployment evidence before the rollout is established.
