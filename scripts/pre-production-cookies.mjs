@@ -12,7 +12,9 @@
 //   node scripts/pre-production-cookies.mjs --apply    write what differs, then check
 //
 // KEEPR_ZONE_RULES_TOKEN is an owner-held token that is never printed. A rule is
-// known by its `ref`; every other rule of the zone is left as it is.
+// known by its `ref`; every other rule of the zone is left as it is. The two
+// rules are written one after the other, so a failure can leave only the first:
+// run --apply again, which writes what is still missing.
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { request as httpRequest } from "../cli/lib/http-client.mjs";
@@ -21,9 +23,18 @@ import { environmentNames } from "../src/http/environment-target.mjs";
 const api = "https://api.cloudflare.com/client/v4";
 const zoneName = "keepr.digital";
 
-/** `http.host` is the Host header, which names a port the browser was given. */
-const hosts = ["dev", "staging"].map((environment) => environmentNames(environment).host);
-const expression = hosts.map((host) => `starts_with(lower(http.host), "${host}")`).join(" or ");
+/**
+ * `http.host` is the Host header as it was sent. Cloudflare does not say that a
+ * port or a trailing dot is taken off it, so each host is matched with either.
+ */
+const hostNames = ["dev", "staging"].flatMap((environment) => {
+  const { host } = environmentNames(environment);
+  return [host, `${host}.`];
+});
+const expression = [
+  `lower(http.host) in {${hostNames.map((name) => `"${name}"`).join(" ")}}`,
+  ...hostNames.map((name) => `starts_with(lower(http.host), "${name}:")`),
+].join(" or ");
 
 /** The two rules, by the phase of the zone each belongs to. */
 export const cookieRules = [
@@ -42,6 +53,8 @@ export const cookieRules = [
 }));
 
 async function call(token, method, path, body, fetchImpl) {
+  // A header refuses such a value with an error that quotes it.
+  if (!/^[\w-]+$/u.test(token)) throw new Error("the token is not one Cloudflare issues; was it pasted whole?");
   const response = await httpRequest(
     `${api}${path}`,
     {
@@ -80,14 +93,30 @@ async function phaseRuleset(token, zone, phase, fetchImpl) {
   }
 }
 
-function stateOf(ruleset, rule) {
-  const held = ruleset?.rules?.find((candidate) => candidate.ref === rule.ref);
-  if (!held) return { state: "missing" };
-  const matches = Object.entries(rule).every(([key, value]) => isDeepStrictEqual(held[key], value));
-  return { state: matches ? "in place" : "differs", id: held.id };
+/** Whether a rule writes the header, so that it undoes a removal before it. */
+function writes(rule, header) {
+  return (
+    rule.enabled !== false &&
+    Object.entries(rule.action_parameters?.headers ?? {}).some(
+      ([name, { operation }]) => name.toLowerCase() === header && operation !== "remove",
+    )
+  );
 }
 
-/** What the zone holds of each rule: `in place`, `differs` or `missing`. */
+function stateOf(ruleset, rule) {
+  const rules = ruleset?.rules ?? [];
+  const index = rules.findIndex((candidate) => candidate.ref === rule.ref);
+  if (index === -1) return { state: "missing" };
+  const held = rules[index];
+  const [header] = Object.keys(rule.action_parameters.headers);
+  if (!Object.entries(rule).every(([key, value]) => isDeepStrictEqual(held[key], value)))
+    return { state: "differs", id: held.id };
+  // Rules run in order, and a later one overwrites what an earlier one did.
+  const undone = rules.slice(index + 1).some((later) => writes(later, header));
+  return { state: undone ? "undone by a later rule" : "in place", id: held.id };
+}
+
+/** What the zone holds of each rule: `in place`, `missing`, `differs` or `undone by a later rule`. */
 export async function checkCookieRules({ token }, fetchImpl = fetch) {
   const zone = await zoneId(token, fetchImpl);
   return Promise.all(
@@ -99,7 +128,7 @@ export async function checkCookieRules({ token }, fetchImpl = fetch) {
   );
 }
 
-/** Write each rule the zone lacks or holds otherwise, then check the zone again. */
+/** Write each rule that is not in place, last in its phase, then check the zone again. */
 export async function applyCookieRules({ token }, fetchImpl = fetch) {
   const zone = await zoneId(token, fetchImpl);
   for (const { phase, rule } of cookieRules) {
@@ -110,7 +139,14 @@ export async function applyCookieRules({ token }, fetchImpl = fetch) {
     if (ruleset === null)
       await call(token, "POST", rulesets, { name: "default", kind: "zone", phase, rules: [rule] }, fetchImpl);
     else if (state === "missing") await call(token, "POST", `${rulesets}/${ruleset.id}/rules`, rule, fetchImpl);
-    else await call(token, "PATCH", `${rulesets}/${ruleset.id}/rules/${id}`, rule, fetchImpl);
+    else
+      await call(
+        token,
+        "PATCH",
+        `${rulesets}/${ruleset.id}/rules/${id}`,
+        { ...rule, position: { after: "" } },
+        fetchImpl,
+      );
   }
   return checkCookieRules({ token }, fetchImpl);
 }
@@ -124,7 +160,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
     process.exit(2);
   }
-  const rows = await (args.includes("--apply") ? applyCookieRules : checkCookieRules)({ token });
-  for (const { state, phase, ref } of rows) process.stdout.write(`${state.padEnd(8)}  ${phase}  ${ref}\n`);
-  if (rows.some(({ state }) => state !== "in place")) process.exit(1);
+  const apply = args.includes("--apply");
+  try {
+    const rows = await (apply ? applyCookieRules : checkCookieRules)({ token });
+    for (const { state, phase, ref } of rows) process.stdout.write(`${phase}  ${ref}: ${state}\n`);
+    if (rows.some(({ state }) => state !== "in place")) process.exitCode = 1;
+  } catch (error) {
+    process.stderr.write(
+      `${error.message}\n${apply ? "A rule may have been written: check, then apply again.\n" : ""}`,
+    );
+    process.exitCode = 1;
+  }
 }
