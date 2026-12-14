@@ -175,6 +175,60 @@ Scripts Read grant: it served only the staging scope classifier that #238 remove
 Because it can time-travel the live catalogue, this token is the most
 powerful Worker secret and is the one to rotate first after any exposure.
 
+## Cookies on the dev and staging hosts
+
+A browser signed in to Keepr sends its Session cookie to every host under
+`keepr.digital`, `card-dev` and `card-staging` included
+([decision](../architecture.md#software-release-direction)). Two Transform Rules of
+the zone remove `Cookie` from each request to them before a Worker runs, and
+`Set-Cookie` from each answer. `scripts/pre-production-cookies.mjs` owns both rules.
+
+The token is not stored and no deployment holds it. Issue it for the task with Zone >
+Zone > Read and Zone > Transform Rules > Edit on `keepr.digital` alone and a one-day
+TTL, then revoke it. Cloudflare's Transform Rules guides also ask for Account >
+Account Rulesets > Read, which its API reference does not; add it only if the check
+answers 403, and record here which was needed. Transform Rules Edit reaches every
+host of the zone, production included; the script finds its two rules by `ref` and
+changes no other. Read the token in without echoing it or leaving it in history:
+
+```sh
+read -rs KEEPR_ZONE_RULES_TOKEN && export KEEPR_ZONE_RULES_TOKEN
+node scripts/pre-production-cookies.mjs          # check; exit 1 unless both are in place
+node scripts/pre-production-cookies.mjs --apply  # write what is not, then check
+unset KEEPR_ZONE_RULES_TOKEN
+```
+
+The rules are written one after the other. After an error, check, then apply again.
+Check after either environment is installed, after a change to its hostname, and
+after anyone edits the zone's Transform Rules.
+
+The check proves what the zone holds, not what it does to a Worker: Cloudflare's docs
+place Transform Rules before and after the origin and do not name a Worker's own
+answer. Prove that once, after applying, with a throwaway Worker on one unused path
+of each host. It says whether a cookie reached it and tries to set one:
+
+```sh
+dir="$(mktemp -d)" && cat > "$dir/probe.mjs" <<'JS'
+export default {
+  fetch: (request) =>
+    new Response(`cookie reached the Worker: ${request.headers.has("cookie")}\n`, {
+      headers: { "set-cookie": "probe=1; Max-Age=60", "cache-control": "no-store" },
+    }),
+};
+JS
+pnpm exec wrangler deploy "$dir/probe.mjs" --name card-keepr-cookie-probe \
+  --compatibility-date 2026-12-01 \
+  --route card-dev.keepr.digital/cookie-probe --route card-staging.keepr.digital/cookie-probe
+for host in card-dev card-staging; do
+  curl -si -H 'Cookie: probe=1' "https://$host.keepr.digital/cookie-probe"
+done
+pnpm exec wrangler delete --name card-keepr-cookie-probe
+```
+
+Both must answer 200 with `cookie reached the Worker: false` and no `set-cookie`
+header. Run it before applying too, to see `true` and the header: a probe that never
+fails proves nothing. Delete the Worker before the next release.
+
 ## Worker secrets
 
 `scripts/production-release-provider.mjs:13-20` fixes the exact secret inventory

@@ -51,7 +51,8 @@ an unused baseline and successful exact-commit CI, then uses canonical release
 preparation and the shared lease/executor. The inspected retry path accepts only
 completed failed bootstrap history and still-unbound deny-only Workers; it never
 resets a used catalogue or adopts an application Worker. Configure staging's
-proxied DNS placeholder before smoke. Generated `apps/*/wrangler.staging.json`
+proxied DNS placeholder and check the
+[cookie rules](credentials.md#cookies-on-the-dev-and-staging-hosts) before smoke. Generated `apps/*/wrangler.staging.json`
 files are ignored and compiled from provider-issued UUIDs; do not invent IDs.
 
 The compiler owns exact resources: Workers `card-keepr-api-staging` and
